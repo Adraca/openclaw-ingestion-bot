@@ -1,0 +1,136 @@
+import os
+import re
+import requests
+import json
+from datetime import datetime
+import subprocess
+
+# --- CONFIGURATION ---
+VAULT_PATH = "/home/abhishek/ObsidianVault/03_Active_Projects/OpenClaw"
+DB_FILE = os.path.join(VAULT_PATH, "Sovereign_Link_Database.md")
+OUTPUT_DIR = os.path.join(VAULT_PATH, "Proposed_Experiments")
+GATEWAY_URL = "http://100.111.193.54:4000/v1/chat/completions"
+
+# --- AGENT: THE HARVESTER (Crawler) ---
+def parse_database():
+    """Extracts all links and metadata from the Markdown database."""
+    print("[*] Parsing Sovereign Link Database...")
+    with open(DB_FILE, "r") as f:
+        content = f.read()
+    
+    # Matches table rows: | ID | Date | Name | Category | Resource Link |
+    # Flexible on [Link], [Reel], [Post], [Log Entry]
+    pattern = re.compile(r"\|\s*([A-Z0-9_]+)\s*\|\s*[\d-]+\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|\s*\[(?:Link|Reel|Post|Log Entry|Amazon|Google Meet)\]\(([^)]+)\)\s*\|")
+    matches = pattern.findall(content)
+    
+    # Matches Reel entries: - **Visual Concept 01 (Dec 26)**: [Link](...)
+    reel_pattern = re.compile(r"- \*\*([^:]+)\*\*: \[Link\]\((https://www.instagram.com/reel/[^/]+/[^)]*)\)")
+    reel_matches = reel_pattern.findall(content)
+    
+    extracted = []
+    for m in matches:
+        extracted.append({"id": m[0], "name": m[1].strip(), "category": m[2].strip(), "link": m[3]})
+    
+    for rm in reel_matches:
+        extracted.append({"id": f"REEL_{rm[0].replace(' ', '_').replace('(', '').replace(')', '')}", "name": rm[0].strip(), "category": "Visual Concept", "link": rm[1]})
+        
+    return extracted
+
+def gather_context(link_data):
+    """Gathers context for a link via direct fetch or search fallback."""
+    link = link_data["link"]
+    print(f"[*] Gathering context for: {link}")
+    
+    context = f"Raw URL: {link}\nName: {link_data['name']}\nCategory: {link_data['category']}\n"
+    
+    try:
+        if "instagram.com" in link:
+            # For Instagram, we simulate context since direct scraping is blocked
+            # In a real agentic loop, we'd use a Vision API or Search
+            context += "[Source: Instagram] This is a visual tech trick. Potential themes: UI/UX, hardware hack, or AI demo."
+        else:
+            # For standard URLs, try a lightweight fetch
+            response = requests.get(link, timeout=5)
+            if response.status_code == 200:
+                # Extract title as a simple context signal
+                title_match = re.search(r"<title>(.*?)</title>", response.text, re.IGNORECASE)
+                if title_match:
+                    context += f"Page Title: {title_match.group(1)}\n"
+                context += f"Preview: {response.text[:500]}..."
+            else:
+                context += f"Fetch failed with status: {response.status_code}"
+    except Exception as e:
+        context += f"Error gathering context: {str(e)}"
+    
+    return context
+
+# --- AGENT: THE ALCHEMIST (Analyzer) ---
+def analyze_innovation(link_data, context):
+    """Uses LLM to extract innovation signals and generate mashup ideas."""
+    print(f"[*] Analyzing innovation for: {link_data['id']}...")
+    
+    prompt = f"""
+    Analyze the following 'Innovation Signal' from the OpenClaw database.
+    
+    SIGNAL DATA:
+    ID: {link_data['id']}
+    Name: {link_data['name']}
+    Category: {link_data['category']}
+    Context: {context}
+    
+    TASK:
+    1. EXTRACT: The core technical principle or 'Tech Trick' involved.
+    2. INNOVATE: Propose a specific, high-utility application for the Adraca/Oracle Fleet ecosystem.
+    3. MASHUP: Suggest how this could combine with another tool (e.g., LiDAR, Sora, or Magic Mirrors).
+    4. SOVEREIGN NAME: Give the resulting experiment a unique, professional name.
+    
+    Format the output as a clean Obsidian Markdown document. Include a 'Next Steps' section.
+    """
+    
+    payload = {
+        "model": "adraca-prime",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.7
+    }
+    
+    try:
+        response = requests.post(GATEWAY_URL, json=payload, timeout=60)
+        if response.status_code == 200:
+            return response.json()['choices'][0]['message']['content']
+        else:
+            print(f"[!] API Error: {response.status_code} - {response.text}")
+            return f"# Analysis Error\nStatus Code: {response.status_code}\nResponse: {response.text}"
+    except Exception as e:
+        print(f"[!] Request Exception: {str(e)}")
+        return f"# Analysis Error\n{str(e)}"
+
+# --- AGENT: THE SCRIBE (Vault Sync) ---
+def write_experiment_brief(link_data, brief):
+    """Writes the detailed brief to a new file in the vault."""
+    safe_name = re.sub(r'[^a-zA-Z0-9]', '_', link_data['name'])
+    filename = f"{link_data['id']}_{safe_name}.md"
+    file_path = os.path.join(OUTPUT_DIR, filename)
+    
+    print(f"[+] Saving: {filename}")
+    with open(file_path, "w") as f:
+        f.write(brief)
+        f.write(f"\n\n---\n*Generated by OpenClaw Agentic Orchestrator | {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}*")
+
+# --- MAIN EXECUTION ---
+if __name__ == "__main__":
+    links = parse_database()
+    print(f"[✔] Database parsed. {len(links)} links found.")
+    
+    for link_data in links:
+        # Check if already processed (simple check: does file exist?)
+        safe_name = re.sub(r'[^a-zA-Z0-9]', '_', link_data['name'])
+        filename = f"{link_data['id']}_{safe_name}.md"
+        if os.path.exists(os.path.join(OUTPUT_DIR, filename)):
+            print(f"[-] Skipping {link_data['id']} (Already processed)")
+            continue
+            
+        context = gather_context(link_data)
+        brief = analyze_innovation(link_data, context)
+        write_experiment_brief(link_data, brief)
+    
+    print("\n[✔] OpenClaw Agentic System run complete.")
